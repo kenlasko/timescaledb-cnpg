@@ -13,9 +13,12 @@ FROM $BASE AS builder
 
 ARG PG_MAJOR=18
 ARG EXT_VERSION
-# Previous release whose libraries are kept alongside the current ones.
-# Defaults to the newest stable release in the apt repo older than EXT_VERSION.
-ARG PREV_EXT_VERSION
+# Number of earlier releases whose libraries are kept alongside the current
+# ones: the KEEP_PREVIOUS newest stable releases in the apt repo older than
+# EXT_VERSION, every patch release counted. Fewer are kept if the repo has fewer.
+ARG KEEP_PREVIOUS=5
+# Optional explicit space-separated list of earlier releases; overrides KEEP_PREVIOUS.
+ARG PREV_EXT_VERSIONS
 
 USER 0
 
@@ -32,30 +35,34 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         "timescaledb-2-loader-postgresql-${PG_MAJOR}=${LOADER_VERSION}" \
         "timescaledb-2-${EXT_VERSION}-postgresql-${PG_MAJOR}" && \
-    if [ -z "${PREV_EXT_VERSION}" ]; then \
-        PREV_EXT_VERSION=$( \
+    if [ -z "${PREV_EXT_VERSIONS}" ]; then \
+        PREV_EXT_VERSIONS=$( \
             { apt-cache pkgnames "timescaledb-2-" \
                 | sed -nE "s/^timescaledb-2-([0-9]+\.[0-9]+\.[0-9]+)-postgresql-${PG_MAJOR}\$/\1/p"; \
               echo "${EXT_VERSION}"; } \
-            | sort -uV | grep -B1 -xF "${EXT_VERSION}" | grep -vxF "${EXT_VERSION}" || true); \
+            | sort -uV | grep -B"${KEEP_PREVIOUS}" -xF "${EXT_VERSION}" | grep -vxF "${EXT_VERSION}" \
+            | tr '\n' ' ' || true); \
     fi && \
-    test -n "${PREV_EXT_VERSION}" || { echo "No release found before ${EXT_VERSION}" >&2; exit 1; } && \
-    echo "Current: ${EXT_VERSION}, previous: ${PREV_EXT_VERSION}" && \
-    # Extract (not install) the previous package so it can't clash with the current one
-    cd /tmp && \
-    apt-get download "timescaledb-2-${PREV_EXT_VERSION}-postgresql-${PG_MAJOR}" && \
-    dpkg-deb -x timescaledb-2-"${PREV_EXT_VERSION}"-postgresql-"${PG_MAJOR}"_*.deb /tmp/prev && \
-    # Stage exactly: loader + current core/TSL + previous core/TSL
+    test -n "${PREV_EXT_VERSIONS// /}" || { echo "No release found before ${EXT_VERSION}" >&2; exit 1; } && \
+    echo "Current: ${EXT_VERSION}, previous: ${PREV_EXT_VERSIONS}" && \
+    # Stage exactly: loader + current core/TSL + each previous release's core/TSL
     mkdir -p /out/lib && \
     LIB=/usr/lib/postgresql/${PG_MAJOR}/lib && \
     cp "${LIB}/timescaledb.so" \
        "${LIB}/timescaledb-${EXT_VERSION}.so" \
        "${LIB}/timescaledb-tsl-${EXT_VERSION}.so" \
-       "/tmp/prev${LIB}/timescaledb-${PREV_EXT_VERSION}.so" \
-       "/tmp/prev${LIB}/timescaledb-tsl-${PREV_EXT_VERSION}.so" \
        /out/lib/ && \
+    cd /tmp && \
+    # Extract (not install) each previous package so it can't clash with the current one
+    for PREV in ${PREV_EXT_VERSIONS}; do \
+        apt-get download "timescaledb-2-${PREV}-postgresql-${PG_MAJOR}" && \
+        dpkg-deb -x timescaledb-2-"${PREV}"-postgresql-"${PG_MAJOR}"_*.deb "/tmp/prev-${PREV}" && \
+        cp "/tmp/prev-${PREV}${LIB}/timescaledb-${PREV}.so" \
+           "/tmp/prev-${PREV}${LIB}/timescaledb-tsl-${PREV}.so" \
+           /out/lib/ || exit 1; \
+    done && \
     ls -l /out/lib && \
-    rm -rf /tmp/prev /tmp/*.deb /var/lib/apt/lists/*
+    rm -rf /tmp/prev-* /tmp/*.deb /var/lib/apt/lists/*
 
 FROM scratch
 ARG PG_MAJOR=18
@@ -65,8 +72,8 @@ ARG EXT_VERSION
 COPY --from=builder /usr/share/doc/timescaledb-2-loader-postgresql-${PG_MAJOR}/copyright /licenses/timescaledb-loader/
 COPY --from=builder /usr/share/doc/timescaledb-2-${EXT_VERSION}-postgresql-${PG_MAJOR}/copyright /licenses/timescaledb/
 
-# Shared libraries: loader, current core + TSL, and the previous release's
-# core + TSL. The loader picks timescaledb-<installed version>.so by filename,
+# Shared libraries: loader, current core + TSL, and the core + TSL of the
+# previous KEEP_PREVIOUS releases. The loader picks timescaledb-<installed version>.so by filename,
 # so databases not yet on ALTER EXTENSION ... UPDATE keep loading.
 COPY --from=builder /out/lib/ /lib/
 
