@@ -53,19 +53,19 @@ spec:
 Follows the pattern from [postgres-extensions-containers](https://github.com/cloudnative-pg/postgres-extensions-containers):
 
 1. Installs `timescaledb-2-<version>-postgresql-18` (and the loader at the same version) from Timescale's packagecloud apt repository
-2. Extracts the previous release's package (the newest stable release in the repo older than `<version>`, overridable with the `PREV_EXT_VERSION` build arg)
+2. Extracts the packages of the previous five releases (the newest stable releases in the repo older than `<version>`, every patch release counted). Change the count with the `KEEP_PREVIOUS` build arg, or list the releases explicitly with `PREV_EXT_VERSIONS` (space-separated)
 3. Copies only the extension files into a `FROM scratch` image:
    - `/lib/timescaledb.so` — loader module
    - `/lib/timescaledb-<version>.so` — core extension
    - `/lib/timescaledb-tsl-<version>.so` — TSL-licensed module (compression, caggs, etc.)
-   - `/lib/timescaledb-<prev>.so`, `/lib/timescaledb-tsl-<prev>.so` — previous release's libraries
+   - `/lib/timescaledb-<prev>.so`, `/lib/timescaledb-tsl-<prev>.so` — libraries of each of the previous releases
    - `/share/extension/timescaledb*` — control file + SQL scripts
    - `/licenses/` — copyright files
 4. CNPG mounts the image via `ImageVolume` and configures `extension_control_path` + `dynamic_library_path`
 
 ### Upgrades
 
-The loader loads `timescaledb-<installed version>.so` by filename, based on the version recorded in each database. Because the previous release's libraries ship alongside the current ones, a database still on the old version keeps working after the new image rolls out, until you run `ALTER EXTENSION timescaledb UPDATE` (or bump `version` on the CNPG `Database` resource). Only the current and the immediately preceding release are included, so don't skip more than one release between rollouts without updating the extension first.
+The loader loads `timescaledb-<installed version>.so` by filename, based on the version recorded in each database. Because the libraries of the previous five releases ship alongside the current ones, a database on any of those versions keeps working after the new image rolls out, until you run `ALTER EXTENSION timescaledb UPDATE` (or bump `version` on the CNPG `Database` resource). Every patch release counts toward the five, so a database more than five releases behind the image fails to load: update the extension before rolling out an image that far ahead.
 
 ## Image tags
 
